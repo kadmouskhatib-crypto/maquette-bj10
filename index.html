@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BJ-10 Djonou">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#11161c">
+<title>Maquette 3D — Pont Djonou BJ-10</title>
+<style>
+  html,body{margin:0;height:100%;background:#11161c;color:#e8edf2;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
+  #gate{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;
+    background:radial-gradient(1200px 700px at 70% 20%,#1d2a36 0,#11161c 60%)}
+  .card{width:min(420px,100%);background:#18212b;border:1px solid #2a3846;border-radius:16px;padding:26px 24px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:#9fb0c0;margin:0 0 20px;font-size:14px}
+  label.f{display:block;font-size:13px;color:#9fb0c0;margin-bottom:6px}
+  input[type=password],input[type=text]{width:100%;box-sizing:border-box;font-size:17px;padding:13px 14px;border-radius:10px;border:1px solid #33475a;background:#0f151b;color:#fff;outline:none}
+  input:focus{border-color:#ffb000}
+  .row{display:flex;align-items:center;gap:8px;margin:12px 0 18px;font-size:14px;color:#c4d0db}
+  .row input{width:20px;height:20px}
+  button{width:100%;font-size:17px;font-weight:600;padding:14px;border:0;border-radius:10px;background:#ffb000;color:#1a1200;cursor:pointer}
+  button:disabled{opacity:.55;cursor:default}
+  #msg{min-height:22px;margin-top:12px;font-size:14px;color:#ff8a7a}
+  #prog{display:none;margin-top:16px}
+  .bar{height:10px;border-radius:6px;background:#0f151b;border:1px solid #2a3846;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ffb000,#ffd26a);transition:width .15s}
+  #ptxt{font-size:13px;color:#9fb0c0;margin-top:6px}
+  .tip{margin-top:18px;font-size:12.5px;color:#7f92a4;border-top:1px solid #2a3846;padding-top:12px}
+  #app{position:fixed;inset:0;width:100%;height:100%;border:0;display:none;background:#000}
+  #eye{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:auto;padding:6px 10px;font-size:13px;background:#26323e;color:#c4d0db}
+  .pw{position:relative}
+</style>
+</head>
+<body>
+<div id="gate">
+  <form class="card" id="f" autocomplete="off">
+    <h1>Maquette 3D interactive</h1>
+    <p class="sub">Pont Djonou BJ-10 (Bénin) — accès protégé</p>
+    <label class="f" for="pw">Mot de passe</label>
+    <div class="pw"><input type="password" id="pw" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required><button type="button" id="eye" aria-label="Afficher le mot de passe">Afficher</button></div>
+    <div class="row"><input type="checkbox" id="rem" checked><label for="rem">Se souvenir sur cet appareil</label></div>
+    <button id="go" type="submit">Ouvrir la maquette</button>
+    <div id="msg" role="alert"></div>
+    <div id="prog"><div class="bar"><i id="pbar"></i></div><div id="ptxt"></div></div>
+    <div class="tip">Tablette / iPad : utilisez Safari ou Chrome, en mode paysage. Le premier chargement télécharge environ 15 Mo ; ensuite la maquette est gardée sur l'appareil.
+      Astuce iPad : Partager → « Sur l'écran d'accueil » pour l'ouvrir en plein écran.</div>
+  </form>
+</div>
+<iframe id="app" title="Maquette 3D" allow="fullscreen; gamepad; clipboard-write; autoplay" allowfullscreen></iframe>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const msg = (t) => { $('msg').textContent = t || ''; };
+  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const LSK = 'bj10_web_pw';
+  let busy = false;
+
+  // ---- compatibilité ----
+  const problems = [];
+  if (!window.crypto || !crypto.subtle) problems.push('chiffrement (ouvrez le lien en https)');
+  if (typeof DecompressionStream === 'undefined') problems.push('décompression (mettez à jour iOS / iPadOS 16.4 ou plus, ou le navigateur)');
+  try { const c = document.createElement('canvas'); if (!c.getContext('webgl2')) problems.push('WebGL 2 (carte graphique)'); } catch { problems.push('WebGL 2'); }
+  if (problems.length) { msg('Cet appareil ou navigateur ne permet pas d\'ouvrir la maquette : ' + problems.join(', ') + '.'); $('go').disabled = true; }
+
+  $('eye').onclick = () => { const p = $('pw'); const s = p.type === 'password'; p.type = s ? 'text' : 'password'; $('eye').textContent = s ? 'Masquer' : 'Afficher'; };
+
+  let manifestP = null;
+  const getManifest = () => manifestP || (manifestP = fetch('data/manifest.json', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error('manifest ' + r.status); return r.json(); }));
+
+  async function deriveKey(pw, M) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(M.salt), iterations: M.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  }
+  async function checkKey(key, M) {
+    try { const r = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(M.ivChk) }, key, b64(M.check)); return new TextDecoder().decode(r) === 'BJ10-OK'; }
+    catch { return false; }
+  }
+
+  // ---- téléchargement des parties chiffrées, avec cache sur l'appareil ----
+  async function download(M, onProg) {
+    const cname = 'bj10-model-' + M.v;
+    let cache = null;
+    try {
+      cache = await caches.open(cname);
+      for (const k of await caches.keys()) if (k.startsWith('bj10-model-') && k !== cname) caches.delete(k);
+    } catch { cache = null; }
+    const out = new Uint8Array(M.size);
+    let off = 0, got = 0;
+    for (const p of M.parts) {
+      let res = cache && (await cache.match(p.f));
+      const fromCache = !!res;
+      if (!res) { res = await fetch(p.f); if (!res.ok) throw new Error('téléchargement ' + p.f + ' : ' + res.status); }
+      let buf;
+      if (fromCache || !res.body) { buf = new Uint8Array(await res.arrayBuffer()); got += buf.length; onProg(got, M.size, fromCache); }
+      else {
+        const rd = res.body.getReader(), chunks = []; let n = 0;
+        for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); n += value.length; onProg(got + n, M.size, false); }
+        buf = new Uint8Array(n); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
+        got += n;
+        if (cache) try { await cache.put(p.f, new Response(buf)); } catch {}
+      }
+      if (buf.length !== p.n) throw new Error('fichier incomplet ' + p.f);
+      out.set(buf, off); off += buf.length;
+    }
+    return out;
+  }
+
+  async function openModel(pw, remember) {
+    if (busy) return; busy = true; $('go').disabled = true; msg('');
+    try {
+      const M = await getManifest();
+      $('go').textContent = 'Vérification…';
+      const key = await deriveKey(pw, M);
+      if (!(await checkKey(key, M))) { msg('Mot de passe incorrect.'); try { localStorage.removeItem(LSK); } catch {} return; }
+      try { remember ? localStorage.setItem(LSK, pw) : localStorage.removeItem(LSK); } catch {}
+      $('prog').style.display = 'block'; $('go').textContent = 'Chargement…';
+      const enc = await download(M, (a, b, c) => {
+        $('pbar').style.width = (100 * a / b).toFixed(1) + '%';
+        $('ptxt').textContent = (c ? 'Lecture depuis l\'appareil… ' : 'Téléchargement… ') + (a / 1e6).toFixed(1) + ' / ' + (b / 1e6).toFixed(1) + ' Mo';
+      });
+      $('ptxt').textContent = 'Déchiffrement…';
+      const gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(M.iv) }, key, enc);
+      $('ptxt').textContent = 'Ouverture de la maquette 3D…';
+      const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const html = await new Response(stream).blob();
+      const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+      const fr = $('app');
+      fr.onload = () => { $('gate').remove(); fr.style.display = 'block'; try { fr.contentWindow.focus(); } catch {} };
+      fr.src = url;
+    } catch (e) {
+      console.error(e);
+      msg('Erreur : ' + (e && e.message ? e.message : e) + '. Vérifiez la connexion puis réessayez.');
+    } finally {
+      busy = false;
+      if (document.getElementById('gate')) { $('go').disabled = false; $('go').textContent = 'Ouvrir la maquette'; }
+    }
+  }
+
+  $('f').addEventListener('submit', (e) => { e.preventDefault(); const pw = $('pw').value; if (pw) openModel(pw, $('rem').checked); });
+  getManifest().catch(() => {});
+  let saved = null; try { saved = localStorage.getItem(LSK); } catch {}
+  if (saved && !problems.length) { $('pw').value = saved; openModel(saved, true); }
+  else $('pw').focus();
+  // garder le focus clavier dans la maquette (PC) après un clic
+  addEventListener('focus', () => { const fr = $('app'); if (fr.style.display === 'block') try { fr.contentWindow.focus(); } catch {} });
+})();
+</script>
+</body>
+</html>
